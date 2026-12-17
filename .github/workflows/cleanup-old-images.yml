@@ -1,0 +1,61 @@
+name: Cleanup Old Images
+
+on:
+  schedule:
+    # 매주 일요일 03:30 KST (토요일 18:30 UTC)
+    - cron: '30 18 * * 6'
+  workflow_dispatch:
+    inputs:
+      retention_days:
+        description: '보관 일수 (기본 30일)'
+        required: false
+        default: '30'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cleanup-old-images
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Delete expired date folders
+        env:
+          INPUT_DAYS: ${{ github.event.inputs.retention_days }}
+        run: |
+          set -euo pipefail
+          DAYS="${INPUT_DAYS:-30}"
+          if ! [[ "$DAYS" =~ ^[0-9]+$ ]] || [ "$DAYS" -lt 1 ]; then
+            echo "보관 일수는 1 이상의 숫자여야 합니다: $DAYS"
+            exit 1
+          fi
+
+          CUTOFF=$(date -u -d "${DAYS} days ago" +%Y-%m-%d)
+          echo "삭제 기준일: ${CUTOFF} 이전 폴더"
+
+          DELETED=0
+          while IFS= read -r dir; do
+            name=$(basename "$dir")
+            if [[ "$name" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && [[ "$name" < "$CUTOFF" ]]; then
+              echo "삭제: $dir"
+              git rm -r -- "$dir"
+              DELETED=1
+            fi
+          done < <(find . -mindepth 2 -maxdepth 2 -type d -not -path './.git/*' -not -path './.github/*')
+
+          if [ "$DELETED" -eq 0 ]; then
+            echo "삭제할 오래된 폴더가 없습니다."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: remove images older than ${DAYS} days (before ${CUTOFF})"
+          git pull --rebase origin "${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
